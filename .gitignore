@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# 執行時產生的個人資料：不要上傳
+widget.log
+widget.log.old
+widget_config.json
+
+# 編輯器 / 系統
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+*.lnk
