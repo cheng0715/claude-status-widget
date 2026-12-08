@@ -172,6 +172,15 @@ def work_area_at(x, y, fallback):
     return fallback
 
 
+def fit_font(font, text, width):
+    """文字超過 width 像素就從尾巴截掉並加「…」。"""
+    if width <= 0 or font.measure(text) <= width:
+        return text
+    while text and font.measure(text + "…") > width:
+        text = text[:-1]
+    return text + "…"
+
+
 def bind_tree(widget, seq, fn):
     widget.bind(seq, fn)
     for c in widget.winfo_children():
@@ -239,19 +248,25 @@ class Card:
 
         r1 = tk.Frame(body, bg=cbg)
         r1.pack(fill="x")
-        tk.Label(r1, text=f" {label} ", bg=DIM if sunk else color, fg="#1F1E1D", font=a.f_small).pack(side="left")
-        if s.get("failing") or s["stuck_since"]:
-            tk.Label(r1, text=" 出錯 " if s.get("failing") else " 可能卡住 ", bg=RED, fg="#1F1E1D",
-                     font=a.f_small).pack(side="left", padx=(P(4), 0))
-        if pinned:
-            tk.Label(r1, text=" 釘選 ", bg="#45423C", fg=SUB, font=a.f_small).pack(side="left", padx=(P(4), 0))
-        tk.Label(r1, text=D.safe_text(D.one_line(s["title"], 24)), bg=cbg, fg=fg, font=a.f_title,
-                 anchor="w").pack(side="left", padx=(P(6), 0))
+        # 右邊的「⋯」和經過時間先排，標題最後排並依剩下的寬度截短，避免把卡片撐出面板
         more = tk.Label(r1, text=" ⋯ ", bg=cbg, fg=MUTED, font=a.f_title, cursor="hand2")
         more.pack(side="right")
         more.bind("<Button-1>", lambda e: a.card_menu(e, self.sid))
         self.w["elapsed"] = tk.Label(r1, text="", bg=cbg, fg=MUTED, font=a.f_small)
         self.w["elapsed"].pack(side="right")
+        tags = [(f" {label} ", DIM if sunk else color, "#1F1E1D")]
+        if s.get("failing") or s["stuck_since"]:
+            tags.append((" 出錯 " if s.get("failing") else " 可能卡住 ", RED, "#1F1E1D"))
+        if pinned:
+            tags.append((" 釘選 ", "#45423C", SUB))
+        used = 0
+        for i, (t, bgc, fgc) in enumerate(tags):
+            tk.Label(r1, text=t, bg=bgc, fg=fgc, font=a.f_small).pack(side="left", padx=(P(4) if i else 0, 0))
+            used += a.f_small.measure(t) + (P(4) if i else 0)
+        room = wl - used - P(6) - a.f_title.measure(" ⋯ ") - a.f_small.measure("59分59秒") + P(18)
+        tk.Label(r1, text=fit_font(a.f_title, D.safe_text(D.one_line(s["title"], 40)), room), bg=cbg, fg=fg,
+                 font=a.f_title, anchor="w").pack(side="left", padx=(P(6), 0))
+        self.wl = wl
 
         self.w["meta"] = tk.Label(body, text="", bg=cbg, fg=DIM if sunk else MUTED, font=a.f_small, anchor="w")
         self.w["meta"].pack(fill="x", pady=(P(2), 0))
@@ -366,21 +381,33 @@ class Card:
         a, sc = self.app, self.app.sc
         wrap = tk.Frame(parent, bg=cbg)
         wrap.pack(fill="x", pady=(int(7 * sc), 0))
+        # 已經點過的選項（同一個問題）：標成「✓ 已複製」，並在下面說明接下來要做什麼
+        picked = a.chosen.get(self.sid)
+        picked = picked[1] if picked and picked[0] == q["ask"] else None
         row, used = None, wl + 1
         for i, (lab, desc) in enumerate(q["options"]):
-            w = a.f_body.measure(lab) + int(26 * sc)
+            text = ("✓ " + lab) if lab == picked else lab
+            w = a.f_body.measure(text) + int(26 * sc)
             if row is None or used + w > wl:
                 row = tk.Frame(wrap, bg=cbg)
                 row.pack(fill="x", pady=(0, int(4 * sc)))
                 used = 0
-            b = tk.Label(row, text=D.safe_text(lab), bg=AMBER if i == 0 else "#4A463F",
-                         fg="#1F1E1D" if i == 0 else TEXT, font=a.f_body, padx=int(9 * sc),
+            if picked:
+                bgc, fgc = (GREEN, "#1F1E1D") if lab == picked else ("#3A3833", MUTED)
+            else:
+                bgc, fgc = (AMBER, "#1F1E1D") if i == 0 else ("#4A463F", TEXT)
+            b = tk.Label(row, text=D.safe_text(text), bg=bgc, fg=fgc, font=a.f_body, padx=int(9 * sc),
                          pady=int(3 * sc), cursor="hand2", wraplength=wl)
             b.pack(side="left", padx=(0, int(6 * sc)))
             used += w + int(6 * sc)
             b.bind("<Button-1>", lambda e, l=lab: a.choose(self.s, l))
             if desc:
                 a.tooltip(b, desc)
+        if picked:
+            tk.Label(parent, text=f"已複製「{D.safe_text(picked)}」。請到 Claude 的這個 session，"
+                                  f"在輸入框按 Ctrl+V 貼上、再按 Enter 送出（小視窗沒辦法直接替你回覆）。",
+                     bg=cbg, fg=GREEN, font=a.f_small, anchor="w", justify="left",
+                     wraplength=wl).pack(fill="x", pady=(int(2 * sc), 0))
 
     def _finish(self, card):
         bind_tree(card, "<Button-3>", lambda e: self.app.card_menu(e, self.sid))
@@ -396,7 +423,7 @@ class Card:
             meta.append(f"上下文 {s['ctx'] / 1000:.0f}k")
         if s["state"] == "busy" and s["tools"]:
             meta.append(f"本輪 {s['tools']} 個動作")
-        self._set("meta", D.safe_text(" · ".join(meta)))
+        self._set("meta", fit_font(self.app.f_small, D.safe_text(" · ".join(meta)), getattr(self, "wl", 0) + int(20 * self.app.sc)))
         fill = w.get("ctxbar")
         if fill is not None:
             ctx = s["ctx"] or 0
@@ -505,6 +532,7 @@ class App:
         self.cards = {}
         self.order = []
         self.desc_open = set()
+        self.chosen = {}   # sid -> (問題, 點過的選項)
         self.hidden_open = False
         self.tab = "live"
         self.today = None
@@ -1010,7 +1038,10 @@ class App:
         self.sc_canvas = tk.Canvas(wrap, bg=BG, highlightthickness=0, bd=0, width=self.PW - P(18))
         self.sc_canvas.pack(side="left", fill="both", expand=True)
         self.list_frame = tk.Frame(self.sc_canvas, bg=BG)
-        self.sc_canvas.create_window((0, 0), window=self.list_frame, anchor="nw")
+        self.list_win = self.sc_canvas.create_window((0, 0), window=self.list_frame, anchor="nw",
+                                                     width=self.PW - P(18))
+        # 卡片寬度固定跟著可視區域，太長的內容在卡片裡截短，不會把卡片撐出面板右邊
+        self.sc_canvas.bind("<Configure>", lambda e: self.sc_canvas.itemconfigure(self.list_win, width=e.width))
         self.list_frame.bind("<Configure>", lambda e: self._schedule_fit())
 
         self.live_box = tk.Frame(self.list_frame, bg=BG)
@@ -1507,6 +1538,12 @@ class App:
         self.root.clipboard_clear()
         self.root.clipboard_append(label)
         self.root.update()
+        q = s.get("question") or {}
+        self.chosen[s["id"]] = (q.get("ask"), label)
+        card = self.cards.get(s["id"])
+        if card is not None:
+            card.build(card.s)   # 按鈕變成「✓ 已複製」並顯示下一步說明
+            card.flash()
         S.open_claude()
         self.flash(f"已複製「{label}」→ 到 Claude app 的「{D.one_line(s['title'], 20)}」按 Ctrl+V 貼上、Enter 送出")
 
